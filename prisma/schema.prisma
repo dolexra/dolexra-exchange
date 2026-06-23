@@ -1,0 +1,240 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Admin {
+  id              String   @id @default(cuid())
+  username        String   @unique
+  passwordHash    String
+  email           String?
+  recoveryEmail   String?
+  profileImage    String?
+  walletAddress   String?
+  twoFactorSecret String?
+  twoFactorEnabled Boolean @default(false)
+  recoveryCodes   String?  // JSON array of hashed codes
+  isFirstLogin    Boolean  @default(true)
+  sessionTimeout  Int      @default(3600)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  sessions        AdminSession[]
+  auditLogs       AuditLog[]
+}
+
+model AdminSession {
+  id         String   @id @default(cuid())
+  adminId    String
+  token      String   @unique
+  deviceInfo String?
+  ipAddress  String?
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  admin      Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  adminId   String
+  action    String
+  details   String?
+  ipAddress String?
+  createdAt DateTime @default(now())
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+}
+
+model Token {
+  id              String   @id @default(cuid())
+  name            String
+  symbol          String
+  network         String   @default("BSC")
+  contractAddress String
+  logoUrl         String?
+  logoPath        String?
+  websiteUrl      String?
+  whitepaperUrl   String?
+  twitterUrl      String?
+  telegramUrl     String?
+  geckoTerminalUrl String?
+  decimals        Int      @default(18)
+  isActive        Boolean  @default(true)
+  isVerified      Boolean  @default(false)
+  isLiquidityEnabled Boolean @default(false) // gates whether token appears in the Liquidity provision UI; independent of isActive (Swap)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model StakingPool {
+  id              String   @id @default(cuid())
+  name            String
+  description     String?
+  stakeTokenId    String
+  rewardTokenId   String
+  stakeTokenAddr  String
+  rewardTokenAddr String
+  contractAddress String?
+  apr             Float
+  lockDuration    Int      @default(0)  // in days, 0 = flexible
+  minStake        String   @default("0")
+  maxStake        String   @default("0")
+  poolCap         String   @default("0")
+  rewardBudget    String   @default("0")
+  startDate       DateTime?
+  endDate         DateTime?
+  isActive        Boolean  @default(true)
+  isPaused        Boolean  @default(false)
+  isFeatured      Boolean  @default(false)
+  poolType        String   @default("flexible") // flexible or locked
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model LiquidityPool {
+  id              String   @id @default(cuid())
+  tokenAId        String
+  tokenBId        String
+  tokenAAddr      String
+  tokenBAddr      String
+  poolAddress     String?
+  poolVersion     String   @default("V2") // V2 or V3
+  feeTier         String?  // for V3
+  isActive        Boolean  @default(true)
+  isFeatured      Boolean  @default(false)
+  isHidden        Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Trade {
+  id              String   @id @default(cuid())
+  walletAddress   String
+  tokenInSymbol   String
+  tokenOutSymbol  String
+  tokenInAddr     String
+  tokenOutAddr    String
+  amountIn        String
+  amountOut       String
+  valueUsd        String?  @default("0")
+  txHash          String   @unique
+  routeVersion    String   @default("V2") // V2 or V2_MULTIHOP
+  createdAt       DateTime @default(now())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PARTNER MANAGER
+// Migrated from WordPress plugin: dolexra-partner-manager v1.0.0
+// Source tables: wp_dlx_partners  →  Partner
+//                wp_dlx_listings  →  PartnerListing
+//
+// Commission tiers (from class-dlx-helpers.php::get_tier_rate):
+//   Listings 1–5:  10%   (Tier 1)
+//   Listings 6–10: 15%   (Tier 2)
+//   Listings 11+:  20%   (Tier 3)
+//   Partner or listing-level override takes precedence over tier rate.
+//
+// Partner codes: "DLX-" + (1001 + MAX(sequentialId))
+//   e.g. first partner → DLX-1001, second → DLX-1002, etc.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Partner {
+  // ── Identity ──────────────────────────────────────────────────────────────
+  id            String   @id @default(cuid())
+  // sequentialId drives the DLX-XXXX code; auto-increment via PartnerSequence.
+  // We store it explicitly so code is deterministic even after deletions.
+  sequentialId  Int      @unique         // 1, 2, 3 … → codes DLX-1001, DLX-1002, …
+  partnerCode   String   @unique         // "DLX-1001"  (WP: partner_code)
+
+  // ── Profile fields (WP: wp_dlx_partners columns) ──────────────────────────
+  name          String                   // Full name
+  email         String   @unique         // Unique constraint matches WP duplicate guard
+  telegramId    String   @default("")    // WP: telegram_id
+  walletAddress String   @default("")    // WP: wallet_address  (sanitized crypto addr)
+  country       String   @default("")    // WP: country-list field
+  projectDescription String?            // WP: description field
+  // WP stored these as newline-delimited in a single TEXT column (website_urls).
+  // We store them as a JSON array for cleaner queries — still one column.
+  websiteUrls   String   @default("[]")  // JSON: string[]  (up to 4 URLs from form)
+
+  // ── Status & commission ────────────────────────────────────────────────────
+  status              String   @default("inactive")  // "inactive" | "active"
+  // Nullable: when set, overrides tier-based commission for ALL this partner's listings.
+  commissionOverride  Float?                          // WP: commission_override DECIMAL(5,2)
+
+  // ── Password for partner dashboard login ──────────────────────────────────
+  // Auto-generated on registration; partners use email + this password to log in.
+  passwordHash  String   @default("")    // bcrypt hash; empty until set by system
+
+  // ── Timestamps ────────────────────────────────────────────────────────────
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // ── Relations ─────────────────────────────────────────────────────────────
+  listings      PartnerListing[]
+
+  @@index([email])
+  @@index([status])
+}
+
+model PartnerListing {
+  // ── Identity ──────────────────────────────────────────────────────────────
+  id            String   @id @default(cuid())
+  partnerId     String                   // FK → Partner.id  (WP: partner_id)
+
+  // ── Token / listing data ───────────────────────────────────────────────────
+  tokenName       String                 // WP: token_name
+  contractAddress String                 // WP: contract_address
+  listingDate     DateTime?              // WP: listing_date DATE
+  package         String   @default("Standard")  // "Standard" | "Promo"
+
+  // ── Fee & commission ───────────────────────────────────────────────────────
+  listingFee       Float   @default(0)   // USDT amount charged for the listing
+  commissionRate   Float   @default(0)   // % rate actually applied (may be overridden)
+  commissionAmount Float   @default(0)   // = listingFee × commissionRate / 100
+  commissionOverride Boolean @default(false)  // true if tier was bypassed
+
+  // ── Payment tracking ──────────────────────────────────────────────────────
+  paymentStatus   String   @default("Pending")  // "Pending" | "Paid"
+  paymentDate     DateTime?
+  txHash          String   @default("")  // BSC/ETH transaction hash (0x…)
+
+  // ── Timestamps ────────────────────────────────────────────────────────────
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // ── Relations ─────────────────────────────────────────────────────────────
+  partner       Partner  @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId])
+  @@index([paymentStatus])
+}
+
+// Sequence counter — single row, id = "partner_seq".
+// value starts at 1 and increments by 1 per new partner registration.
+// DLX code = "DLX-" + (1000 + value), matching WP behaviour of starting at DLX-1001.
+model PartnerSequence {
+  id    String @id @default("partner_seq")
+  value Int    @default(0)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SYSTEM SETTINGS & CONTENT MANAGEMENT
+// Key-value store for email templates and other runtime-editable config.
+// Content pages for Support, FAQ, Contact — editable from Admin panel.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model SystemSettings {
+  key       String @id
+  value     String
+  updatedAt String @default("")
+}
+
+model ContentPage {
+  slug      String @id
+  title     String
+  content   String @default("")
+  updatedAt String @default("")
+}
